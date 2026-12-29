@@ -38,8 +38,7 @@ class HiFiDisplay:
         disp_icons = HiFiDisplayIcons()
         self.icons = disp_icons.iconsList()
 
-        # Keep track of track data displayed on the screen.
-        # This used to skip updating them when the value did not change.
+        # Keep track of data received for being displayed on the VFD.
         self.current_values = {
             # Track number.
             'track_display': '',
@@ -63,6 +62,10 @@ class HiFiDisplay:
             'button_7': '',
         }
 
+        # Keep track of track data actually displayed on the screen.
+        # This used to skip updating them when the value did not change.
+        self.rendered_values = self.current_values.copy()
+
         # Enable dual screen.
         # The first screen is used for the main display.
         # The second screen is used for showing messages (volume level, etc.).
@@ -82,6 +85,10 @@ class HiFiDisplay:
         self.message_watcher_running = False
         self.message_lock = self.no.threadLock()
 
+        # Time ticks_ms and ticks_diff compatibility functions.
+        self.ticks_ms = False
+        self.ticks_diff = False
+
         # Threading compatibility functions (MicroPython, CPython).
         self.thread_start = False
 
@@ -94,10 +101,6 @@ class HiFiDisplay:
 
         # For how long a message screen stays on before it goes away.
         self.message_timeout = 2
-
-        # Time ticks_ms and ticks_diff compatibility variables.
-        self.ticks_ms = False
-        self.ticks_diff = False
 
     # .-----------------------------------------------------.
     # |                 PRINTING FUNCTIONS                  |
@@ -112,7 +115,7 @@ class HiFiDisplay:
         - Volume bar outer static rectangle
         - Button icons.
         """
-        # Print volume indicator icon and volume bar outer static rectangle.
+        # Calculate volume bar position and volume icon position.
         vfd_width = self.no.vfd_x_pixels
         bar_width = self.volume_bar_width
         bar_start = (vfd_width // 2) - (bar_width // 2)
@@ -122,21 +125,24 @@ class HiFiDisplay:
         # Print volume indicator icon volume bar outer rectangle and 0.
         self.no.busBusySet(1)
         try:
+            # Volume speaker icon.
             self.no.printImage(icon_x, 0, self.icons['speaker'])
+            # Volume bar outer rectangle.
             self.no.drawLineBox('box', True, bar_start, 0, bar_end, 6)
+            # Volume level '0'.
             self.no.setCursor(bar_end + 6, 0)
             self.no.write('0')
         finally:
             self.no.busBusyCancel()
 
-        # Print button icons.
-        self.printButtonIcon(1, 'play_prev')
-        self.printButtonIcon(2, 'play_play')
-        self.printButtonIcon(3, 'play_stop')
-        self.printButtonIcon(4, 'play_next')
-        self.printButtonIcon(5, 'volume_down')
-        self.printButtonIcon(6, 'volume_up')
-        self.printButtonIcon(7, 'power')
+        # Print current button icons or their startup defaults.
+        self.printButtonIcon(1, self.current_values['button_1'] or 'play_prev')
+        self.printButtonIcon(2, self.current_values['button_2'] or 'play_play')
+        self.printButtonIcon(3, self.current_values['button_3'] or 'play_stop')
+        self.printButtonIcon(4, self.current_values['button_4'] or 'play_next')
+        self.printButtonIcon(5, self.current_values['button_5'] or 'volume_down')
+        self.printButtonIcon(6, self.current_values['button_6'] or 'volume_up')
+        self.printButtonIcon(7, self.current_values['button_7'] or 'power')
 
     def printTrack(self, current, total):
         """
@@ -145,13 +151,18 @@ class HiFiDisplay:
         :param current: Current track number.
         :param total: Total number of tracks.
         """
+        # Get the currently displayed track, format the new track.
+        old_track = f"{self.rendered_values['track_display']}"
+        new_track = f'{current}/{total}'
+
+        # Store current values.
+        self.current_values['track_display'] = new_track
+        self.current_values['track_current'] = current
+        self.current_values['track_total'] = total
+
         # Return if a message screen is shown.
         if self.message_shown:
             return
-
-        # Get the currently displayed track, format the new track.
-        old_track = f"{self.current_values['track_display']}"
-        new_track = f'{current}/{total}'
 
         # Update track info only if it has changed.
         if new_track == old_track:
@@ -172,10 +183,10 @@ class HiFiDisplay:
             # Cancel busy flag.
             self.no.busBusyCancel()
 
-        # Save current value.
-        self.current_values['track_display'] = new_track
-        self.current_values['track_current'] = current
-        self.current_values['track_total'] = total
+        # Remember rendered values.
+        self.rendered_values['track_display'] = new_track
+        self.rendered_values['track_current'] = current
+        self.rendered_values['track_total'] = total
 
     def printTime(self, elapsed, total):
         """
@@ -184,12 +195,8 @@ class HiFiDisplay:
         :param elapsed: Track elapsed time in seconds.
         :param total: Total track time in seconds.
         """
-        # Return if a message screen is shown.
-        if self.message_shown:
-            return
-
         # Get the currently displayed time.
-        old_time = f"{self.current_values['time_display']}"
+        old_time = f"{self.rendered_values['time_display']}"
 
         # Format the new time.
         minutes = elapsed // 60
@@ -201,6 +208,15 @@ class HiFiDisplay:
         total_formatted = f'{minutes}:{seconds:02d}'
 
         new_time = f'{elapsed_formatted} {total_formatted}'
+
+        # Store current values.
+        self.current_values['time_display'] = new_time
+        self.current_values['time_elapsed'] = elapsed
+        self.current_values['time_total'] = total
+
+        # Return if a message screen is shown.
+        if self.message_shown:
+            return
 
         # Update time info only if it has changed.
         if new_time == old_time:
@@ -227,9 +243,10 @@ class HiFiDisplay:
             # Cancel busy flag.
             self.no.busBusyCancel()
 
-        self.current_values['time_display'] = new_time
-        self.current_values['time_elapsed'] = elapsed
-        self.current_values['time_total'] = total
+        # Remember rendered values.
+        self.rendered_values['time_display'] = new_time
+        self.rendered_values['time_elapsed'] = elapsed
+        self.rendered_values['time_total'] = total
 
     def printVolume(self, percent):
         """
@@ -237,15 +254,18 @@ class HiFiDisplay:
 
         :param percent: The volume level float value, 0.0 to 100.0.
         """
+        # Clamp the percentage to safe boundaries.
+        percent = max(0.0, min(float(percent), 100.0))
+
+        # Store current value.
+        self.current_values['volume'] = percent
+
         # Return if a message screen is shown.
         if self.message_shown:
             return
 
-        # Clamp the percentage to safe boundaries.
-        percent = max(0.0, min(float(percent), 100.0))
-
         # Update volume info only if it changed.
-        if self.current_values['volume'] == percent:
+        if self.rendered_values['volume'] == percent:
             return
 
         # Calculate the volume bar min and max x position.
@@ -279,7 +299,7 @@ class HiFiDisplay:
                 bar_top = bar_min + bar_add - 1
 
         # Prepare the old and new percent text.
-        old_percent = f"{math.ceil(float(self.current_values['volume']))}"
+        old_percent = f"{math.ceil(float(self.rendered_values['volume']))}"
         new_percent = f'{math.ceil(percent)}'
 
         # Create the final text by adding spaces to the end so that
@@ -291,7 +311,7 @@ class HiFiDisplay:
 
         try:
             # Clear previous volume bar if needed.
-            if self.current_values['volume'] > percent:
+            if self.rendered_values['volume'] > percent:
                 self.no.drawLineBox('box_fill', False, bar_min, 2, bar_max, 4)
 
             # Print the volume bar.
@@ -305,8 +325,8 @@ class HiFiDisplay:
             # Cancel busy flag.
             self.no.busBusyCancel()
 
-        # Save current volume.
-        self.current_values['volume'] = percent
+        # Remember rendered value.
+        self.rendered_values['volume'] = percent
 
     def printTitle(self, title):
         """
@@ -314,12 +334,15 @@ class HiFiDisplay:
 
         :param title: The name of the track title to print on the display.
         """
+        # Store current value.
+        self.current_values['title'] = title
+
         # Return if a message screen is shown.
         if self.message_shown:
             return
 
         # Update title only if it changed.
-        if self.current_values['title'] == title:
+        if self.rendered_values['title'] == title:
             return
 
         # Set busy flag and select the window.
@@ -338,8 +361,8 @@ class HiFiDisplay:
                 # Cancel busy flag.
                 self.no.busBusyCancel()
 
-        # Save current value.
-        self.current_values['title'] = title
+        # Remember rendered value.
+        self.rendered_values['title'] = title
 
     def printArtist(self, artist):
         """
@@ -347,12 +370,15 @@ class HiFiDisplay:
 
         :param artist: The name of the track artist to print on the display.
         """
+        # Store current value.
+        self.current_values['artist'] = artist
+
         # Return if a message screen is shown.
         if self.message_shown:
             return
 
         # Update artist only if it changed.
-        if self.current_values['artist'] == artist:
+        if self.rendered_values['artist'] == artist:
             return
 
         # Set busy flag and select the window.
@@ -366,8 +392,8 @@ class HiFiDisplay:
             # Cancel busy flag.
             self.no.busBusyCancel()
 
-        # Save current value.
-        self.current_values['artist'] = artist
+        # Remember rendered value.
+        self.rendered_values['artist'] = artist
 
     def printButtonIcon(self, button, icon_key):
         """
@@ -376,14 +402,17 @@ class HiFiDisplay:
         :param button: The button position/slot at which to print the icon.
         :param icon_key: The icon key from which to get the image data to print.
         """
+        button_key = f'button_{button}'
+
+        # Store current value.
+        self.current_values[button_key] = icon_key
+
         # Return if a message screen is shown.
         if self.message_shown:
             return
 
-        button_key = f'button_{button}'
-
         # Update the button icon only if it changed.
-        if self.current_values[button_key] == icon_key:
+        if self.rendered_values[button_key] == icon_key:
             return
 
         x = 2
@@ -413,8 +442,8 @@ class HiFiDisplay:
             # Cancel busy flag.
             self.no.busBusyCancel()
 
-        # Save current value.
-        self.current_values[button_key] = icon_key
+        # Remember rendered value.
+        self.rendered_values[button_key] = icon_key
 
     def printButtonAuto(self, icon_key):
         """
@@ -422,10 +451,6 @@ class HiFiDisplay:
 
         :param icon_key: The icon key to pass to printButtonIcon().
         """
-        # Return if a message screen is shown.
-        if self.message_shown:
-            return
-
         positions = {
             'play_prev': 1,
             'play_play': 2,
@@ -446,37 +471,54 @@ class HiFiDisplay:
     # |                  SPECIAL FUNCTIONS                  |
     # '-----------------------------------------------------'
 
-    def redrawScreen(self):
+    def refreshScreen(self, redraw = False):
         """
-        Redraws the entire main screen after it was wiped.
+        Refreshes or redraws the main screen.
 
-        This function can be called after performing a curtain, spring, or
+        Refresh:
+        Reprints data that has changed while a message was shown.
+        This is used to refresh the main screen content after
+        a message screen goes away.
+
+        Redraw:
+        Reprints all elements and all data after the screen was wiped.
+        This  can be called after performing a curtain, spring, or
         random screen switch command that wipes the original screen.
+
+        :param redraw: Pass True to redraw, False to just refresh.
         """
         with self.message_lock:
+            if self.message_shown:
+                return
+
             self.no.busBusySet(1)
+
             try:
-                values = self.current_values.copy()
+                values = self.current_values
 
-                # Clear values so that they are reprinted.
-                for key, value in self.current_values.items():
-                    if isinstance(value, int):
-                        self.current_values[key] = 0
-                    elif isinstance(value, float):
-                        self.current_values[key] = 0.0
-                    else:
-                        self.current_values[key] = ''
+                if redraw:
+                    # Clear rendered values so that they are reprinted.
+                    for key, value in self.rendered_values.items():
+                        if isinstance(value, int):
+                            self.rendered_values[key] = 0
+                        elif isinstance(value, float):
+                            self.rendered_values[key] = 0.0
+                        else:
+                            self.rendered_values[key] = ''
 
-                # Reprint everything.
-                self.no.clearDisplay()
-                self.printInitial()
+                    # Reprint everything.
+                    self.no.clearDisplay()
+                    self.printInitial()
+
+                # Refresh: Elements that did not change are not reprinted.
+                # Redraw: All elements are reprinted.
                 self.printTrack(values['track_current'], values['track_total'])
                 self.printTime(int(values['time_elapsed']), int(values['time_total']))
                 self.printVolume(values['volume'])
                 self.printTitle(values['title'])
                 self.printArtist(values['artist'])
                 # Currently, only the second button changes (play/pause).
-                self.printButtonAuto(values['button_2'])
+                self.printButtonAuto(values['button_2'] or 'play_play')
             finally:
                 self.no.busBusyCancel()
 
@@ -496,13 +538,13 @@ class HiFiDisplay:
         """
         # Prepare the text based on the category.
         if category == 'volume':
-            message = f'Volume: {int(value)}'
+            message = self.formatVolume(value)
         elif category == 'bass':
-            message = f'Bass: {self.formatTone(value)}'
+            message = self.formatTone(value, 'Bass')
         elif category == 'treble':
-            message = f'Treble: {self.formatTone(value)}'
+            message = self.formatTone(value, 'Treble')
         elif category == 'balance':
-            message = f'Balance: {self.formatBalance(value)}'
+            message = self.formatBalance(value)
         elif category == 'text':
             message = value
         else:
@@ -619,6 +661,7 @@ class HiFiDisplay:
                 if elapsed < self.message_timeout * 1000:
                     continue
 
+                # At this point the message timeout has expired.
                 # Set busy flag and select the window before switching screens.
                 try:
                     self.no.busBusySet(1)
@@ -637,49 +680,91 @@ class HiFiDisplay:
                     # Allow a future showMessage() call to start a fresh watcher thread.
                     self.message_watcher_running = False
 
-                return
+            # Refresh the other screen so it shows up-to-date information.
+            self.refreshScreen()
+            return
 
-    def formatTone(self, percent):
+    def formatVolume(self, percent):
         """
-        Formats the tone value into a display-ready string.
+        Formats the volume value into a display-ready message.
+
+        Rounds volume to whole numbers.
+
+        :param percent: The volume value to format.
+
+        :return: The formatted message with a volume value (e.g. 'Volume: 100').
+        """
+        # Round the volume to whole numbers.
+        value = math.ceil(percent)
+
+        # Assign left-padded '0' for zero values.
+        if value == 0:
+            value_str = ' 0'
+        else:
+            value_str = str(value)
+
+        # Pad the value string so that it is always 3 characters long.
+        # This causes output like ' 0 ', '19 ', '100'.
+        value_str = f'{value_str:<3}'
+
+        # Add space in front of the label so that the message looks centered
+        # for at least all 2-digit values.
+        return f' Volume: {value_str}'
+
+    def formatTone(self, percent, label):
+        """
+        Formats the tone value into a display-ready message.
 
         Scales the input percentage to a range from -50 to +50 and formats it 
         with explicit signs for positive and negative values.
 
-        :param percent: The tone/balance value to format.
+        :param percent: The tone value to format.
+        :param label: Either 'Bass' or 'Treble'.
 
-        :return: The formatted string with a sign (e.g. -40, 0, +17).
+        :return: The formatted message with a signed value (e.g. -40, 0, +17).
         """
-        # Scale from percentage to the range of -50 to +50.
+        # Scale from percentage to the range of -50 to +50, drop the fraction.
         value = int(percent - 50)
 
-        # Assign clean '0' for zero, otherwise format with an explicit sign.
+        # Assign left-padded '0' for zero, otherwise format with an explicit sign.
         if value == 0:
-            return '0'
+            value_str = ' 0'
         else:
-            return f'{value:+g}'
+            value_str = f'{value:+g}'
+
+        # Pad the value string so that it is always 3 characters long.
+        # This causes output like ' 0 ', '+9 ', '+50'.
+        value_str = f'{value_str:<3}'
+
+        return f'{label}: {value_str}'
 
     def formatBalance(self, percent):
         """
-        Formats the balance value into a display-ready string.
+        Formats the balance value into a display-ready message.
 
         Scales the input percentage to a range from -50 to +50 and formats it
         with explicit signs 'L +'/'R +' for left and right.
 
-        :param percent: The tone/balance value to format.
+        :param percent: The balance value to format.
 
-        :return: The formatted string with a sign (e.g. 'R +17').
+        :return: The formatted message with a sign (e.g. 'Balance: R +17').
         """
-        # Scale from percentage to the range of -50 to +50.
+        # Scale from percentage to the range of -50 to +50, drop the fraction.
         value = int(percent - 50)
 
-        # Assign clean '0' for zero, otherwise format with an L/R sign.
+        # Assign 'Center' for zero, otherwise format with an L/R sign.
         if value == 0:
-            return '0'
+            value_str = 'Center'
         elif value < 0:
-            return f'L +{abs(value)}'
+            value_str = f'L +{abs(value)}'
         else:
-            return f'R +{abs(value)}'
+            value_str = f'R +{abs(value)}'
+
+        # Pad the value string so that it is always 6 characters long.
+        # This causes output like 'Center', 'R +9  ', 'R +50 '.
+        value_str = f'{value_str:<6}'
+
+        return f'Balance: {value_str}'
 
     # .-----------------------------------------------------.
     # |                  HELPER FUNCTIONS                   |

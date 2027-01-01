@@ -108,6 +108,7 @@ class NoritakeGu:
 
         # Track scrolling texts.
         self.vfd_scrolling_texts = {}
+        self.vfd_scrolling_texts_paused = False
 
         # Track current screen id.
         # This is used by initDualScreen() and switchScreen() methods.
@@ -1432,6 +1433,10 @@ class NoritakeGu:
             first_frame = True
 
             while self.vfd_scrolling_texts.get(win_id) is scroll_token:
+                if self.vfd_scrolling_texts_paused:
+                    time.sleep(0.1)
+                    continue
+
                 self.acquireBus()
                 try:
                     # Re-check in case the animation changed while waiting for the bus.
@@ -1548,6 +1553,10 @@ class NoritakeGu:
             first_frame = True
 
             while self.vfd_scrolling_texts.get(scroll_id) is scroll_token:
+                if self.vfd_scrolling_texts_paused:
+                    time.sleep(0.1)
+                    continue
+
                 self.acquireBus()
                 try:
                     # Re-check in case the animation changed while waiting for the bus.
@@ -1580,6 +1589,18 @@ class NoritakeGu:
         # Start the scrolling thread in the background.
         self.threadStart(scrolling_loop)
 
+    def scrollingTextPauseAll(self, pause):
+        """
+        Pauses/unpauses all looped scrolling text animations.
+
+        This is used for temporarily pausing all scrolling text animations
+        while another screen is shown. The animations can be unpaused
+        after the screen where they are used is shown back.
+
+        :param pause: True to pause, False to unpause.
+        """
+        self.vfd_scrolling_texts_paused = bool(pause)
+
     def scrollingTextStop(self, scroll_id):
         """
         Stops a looped scrolling text animation.
@@ -1604,6 +1625,10 @@ class NoritakeGu:
             self.vfd_scrolling_texts.clear()
         finally:
             self.releaseBus()
+
+    # .-----------------------------------------------------.
+    # |                 CUSTOM BUS LOCKING                  |
+    # '-----------------------------------------------------'
 
     def busBusySet(self, window = 0):
         """
@@ -1632,6 +1657,30 @@ class NoritakeGu:
             raise RuntimeError('busBusyCancel() must match busBusySet() on the same thread.')
         self.bus_busy = self.bus_busy_states.pop()
         self.releaseBus()
+
+    def acquireBus(self):
+        """
+        Acquire the bus, allowing nested calls by its owning thread.
+        """
+        owner = threading.get_ident() if threading_api == 'threading' else _thread.get_ident()
+        if self.bus_lock_owner == owner:
+            self.bus_lock_depth += 1
+            return
+        self.bus_lock.acquire()
+        self.bus_lock_owner = owner
+        self.bus_lock_depth = 1
+
+    def releaseBus(self):
+        """
+        Release the bus after the owning thread's outermost call.
+        """
+        owner = threading.get_ident() if threading_api == 'threading' else _thread.get_ident()
+        if self.bus_lock_owner != owner:
+            raise RuntimeError('Cannot release the display bus from another thread.')
+        self.bus_lock_depth -= 1
+        if self.bus_lock_depth == 0:
+            self.bus_lock_owner = None
+            self.bus_lock.release()
 
     # .-----------------------------------------------------.
     # |                 CUSTOM DUAL SCREEN                  |
@@ -2017,30 +2066,6 @@ class NoritakeGu:
     # .-----------------------------------------------------.
     # |               COMPATIBILITY FUNCTIONS               |
     # '-----------------------------------------------------'
-
-    def acquireBus(self):
-        """
-        Acquire the bus, allowing nested calls by its owning thread.
-        """
-        owner = threading.get_ident() if threading_api == 'threading' else _thread.get_ident()
-        if self.bus_lock_owner == owner:
-            self.bus_lock_depth += 1
-            return
-        self.bus_lock.acquire()
-        self.bus_lock_owner = owner
-        self.bus_lock_depth = 1
-
-    def releaseBus(self):
-        """
-        Release the bus after the owning thread's outermost call.
-        """
-        owner = threading.get_ident() if threading_api == 'threading' else _thread.get_ident()
-        if self.bus_lock_owner != owner:
-            raise RuntimeError('Cannot release the display bus from another thread.')
-        self.bus_lock_depth -= 1
-        if self.bus_lock_depth == 0:
-            self.bus_lock_owner = None
-            self.bus_lock.release()
 
     def threadLock(self):
         """

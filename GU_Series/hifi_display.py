@@ -553,6 +553,8 @@ class HiFiDisplay:
         with self.message_lock:
             # Mark message mode as shown.
             self.message_shown = True
+            # Pause potential scrolling text animations.
+            self.no.scrollingTextPauseAll(True)
 
             # If this is the first message, extra commands are sent to the VFD.
             first_message = self.no.vfd_current_screen != 2
@@ -676,6 +678,8 @@ class HiFiDisplay:
                 finally:
                     # Mark message mode as finished.
                     self.message_shown = False
+                    # Unpause potential scrolling text animations.
+                    self.no.scrollingTextPauseAll(False)
 
                     # Allow a future showMessage() call to start a fresh watcher thread.
                     self.message_watcher_running = False
